@@ -8,6 +8,9 @@ CPPPATH = [cwd]
 if GetDepend(['RT_UTEST_LIBC_TIME']):
     src += ['time_tc.c']
 
+if GetDepend(['RT_UTEST_LIBC_NANOSLEEP']):
+    src += ['nanosleep_tc.c']
+
 if GetDepend(['RT_UTEST_LIBC_PTHREAD_MUTEX']):
     src += ['pthread_mutex_tc.c']
 

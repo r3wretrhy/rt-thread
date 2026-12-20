@@ -27,6 +27,7 @@
  * 2023-10-23     Shell        add lock for _g_timerid
  * 2023-11-16     Shell        Fixup of nanosleep if previous call was interrupted
  * 2026-11-06     Parthiban    match the picolibc asctime_r/ctime_r prototypes
+ * 2026-12-20     Zhaoqi Xu    nanosleep: do not wrap delays above 4.29s
  */
 
 #include "sys/time.h"
@@ -629,7 +630,16 @@ int nanosleep(const struct timespec *rqtp, struct timespec *rmtp)
         rt_set_errno(EINVAL);
         return -1;
     }
-    unsigned long ns = rqtp->tv_sec * NANOSECOND_PER_SECOND + rqtp->tv_nsec;
+    /*
+     * tv_sec * 1000000000 does not fit in a 32-bit unsigned long
+     * (5s becomes 705032704ns, about 0.7s). Widen before multiplying.
+     */
+    if ((rt_uint64_t)rqtp->tv_sec > (RT_UINT64_MAX / NANOSECOND_PER_SECOND))
+    {
+        rt_set_errno(EINVAL);
+        return -1;
+    }
+    rt_uint64_t ns = (rt_uint64_t)rqtp->tv_sec * NANOSECOND_PER_SECOND + (rt_uint64_t)rqtp->tv_nsec;
     rt_clock_boottime_get_ns(&old_ts);
     rt_clock_hrtimer_ndelay(&timer, ns);
     if (rt_get_errno() == RT_EINTR)
