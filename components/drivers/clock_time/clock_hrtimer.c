@@ -6,6 +6,7 @@
  * Change Logs:
  * Date           Author       Notes
  * 2025-01-01     RT-Thread    Clock time hrtimer
+ * 2026-12-20     Zhaoqi Xu    keep ndelay/udelay/mdelay past 4.29s on 32-bit
  */
 
 #include <rtdevice.h>
@@ -430,25 +431,109 @@ rt_err_t rt_clock_hrtimer_sleep(struct rt_clock_hrtimer *timer, unsigned long cn
     return err;
 }
 
-rt_err_t rt_clock_hrtimer_ndelay(struct rt_clock_hrtimer *timer, unsigned long ns)
+/*
+ * Largest delay count that still fits one hrtimer slot and one software tick
+ * timer. rt_clock_hrtimer_start() rejects counts at or above half the counter
+ * range, and the tick fallback rejects timeouts at or above RT_TICK_MAX/2.
+ */
+static unsigned long _hrtimer_sleep_step_limit(void)
+{
+    rt_uint64_t max_cnt = (_HRTIMER_MAX_CNT / 2) - 1U;
+    rt_uint64_t res = rt_clock_time_get_res_scaled();
+    rt_uint64_t max_tick = (RT_TICK_MAX / 2) - 1U;
+    rt_uint64_t cnt_per_sec;
+    rt_uint64_t seconds;
+    rt_uint64_t cnt_limit;
+
+    if (res == 0)
+    {
+        return 1;
+    }
+
+    cnt_per_sec = (CLOCK_TIME_NSEC_PER_SEC * RT_CLOCK_TIME_RESMUL) / res;
+    if (cnt_per_sec == 0)
+    {
+        cnt_per_sec = 1;
+    }
+
+    seconds = max_tick / RT_TICK_PER_SECOND;
+    if (seconds == 0)
+    {
+        seconds = 1;
+    }
+
+    if (cnt_per_sec > max_cnt / seconds)
+    {
+        cnt_limit = max_cnt;
+    }
+    else
+    {
+        cnt_limit = cnt_per_sec * seconds;
+    }
+
+    if (cnt_limit > max_cnt)
+    {
+        cnt_limit = max_cnt;
+    }
+    if (cnt_limit == 0)
+    {
+        cnt_limit = 1;
+    }
+
+    return (unsigned long)cnt_limit;
+}
+
+rt_err_t rt_clock_hrtimer_ndelay(struct rt_clock_hrtimer *timer, rt_uint64_t ns)
 {
     rt_uint64_t res = rt_clock_time_get_res_scaled();
+    /* Keep ns * RT_CLOCK_TIME_RESMUL inside uint64. */
+    const rt_uint64_t max_piece = RT_UINT64_MAX / RT_CLOCK_TIME_RESMUL;
+    unsigned long step_limit;
+
     if (res == 0)
     {
         return -RT_ERROR;
     }
 
-    return rt_clock_hrtimer_sleep(timer, (ns * RT_CLOCK_TIME_RESMUL) / res);
+    if (ns == 0)
+    {
+        return rt_clock_hrtimer_sleep(timer, 0);
+    }
+
+    step_limit = _hrtimer_sleep_step_limit();
+
+    while (ns > 0)
+    {
+        rt_uint64_t piece = (ns > max_piece) ? max_piece : ns;
+        rt_uint64_t total = (piece * RT_CLOCK_TIME_RESMUL) / res;
+        rt_err_t err;
+
+        ns -= piece;
+        while (total > 0)
+        {
+            unsigned long step;
+
+            step = (total > step_limit) ? step_limit : (unsigned long)total;
+            err = rt_clock_hrtimer_sleep(timer, step);
+            if (err != RT_EOK)
+            {
+                return err;
+            }
+            total -= step;
+        }
+    }
+
+    return RT_EOK;
 }
 
 rt_err_t rt_clock_hrtimer_udelay(struct rt_clock_hrtimer *timer, unsigned long us)
 {
-    return rt_clock_hrtimer_ndelay(timer, us * 1000);
+    return rt_clock_hrtimer_ndelay(timer, (rt_uint64_t)us * 1000ULL);
 }
 
 rt_err_t rt_clock_hrtimer_mdelay(struct rt_clock_hrtimer *timer, unsigned long ms)
 {
-    return rt_clock_hrtimer_ndelay(timer, ms * 1000000);
+    return rt_clock_hrtimer_ndelay(timer, (rt_uint64_t)ms * 1000000ULL);
 }
 
 void rt_clock_time_event_isr(void)
